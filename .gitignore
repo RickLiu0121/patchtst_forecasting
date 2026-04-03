@@ -31,3 +31,4 @@ build/
 
 # OS
 .DS_Store
+*.pdf

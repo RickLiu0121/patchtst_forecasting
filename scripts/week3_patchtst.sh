@@ -1,21 +1,23 @@
 #!/bin/bash
-# Week 3: Train PatchTST across all look-back windows
+# Week 3: Train PatchTST (pure PyTorch) across all look-back windows
 # Usage:
-#   bash scripts/week3_patchtst.sh            # train from scratch
-#   bash scripts/week3_patchtst.sh pretrained # start from IBM checkpoint
+#   bash scripts/week3_patchtst.sh            # use Kaggle cluster data
+#   bash scripts/week3_patchtst.sh ett        # use ETT fallback
 
 set -e
 echo "==============================="
-echo "Week 3 — PatchTST"
+echo "Week 3 — PatchTST (PyTorch)"
 echo "==============================="
 
 LOOKBACKS=(24 48 96 192 336 512)
 HORIZON=96
 EPOCHS=50
-PRETRAINED_FLAG=""
-if [ "$1" == "pretrained" ]; then
-    PRETRAINED_FLAG="--pretrained"
-    echo "Using IBM granite checkpoint as starting point"
+DATASET=${1:-"cluster"}
+
+# Step 0: preprocess data if not already done
+if [ ! -f "data/processed/test_X_L96_T96.npy" ]; then
+    echo "[Step 0] Preprocessing data ..."
+    python src/data_loader.py --dataset $DATASET
 fi
 
 for L in "${LOOKBACKS[@]}"; do
@@ -26,8 +28,7 @@ for L in "${LOOKBACKS[@]}"; do
         --horizon $HORIZON \
         --patch_len 16 \
         --stride 8 \
-        --epochs $EPOCHS \
-        $PRETRAINED_FLAG
+        --epochs $EPOCHS
 done
 
 echo ""

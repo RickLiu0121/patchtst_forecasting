@@ -1,10 +1,10 @@
 """
 models/lstm_model.py  —  Week 2
 ---------------------------------
-Seq2Seq LSTM baseline.
+Seq2Seq LSTM baseline (pure PyTorch).
 
-Architecture: encoder LSTM → linear projection head.
-Channel-independent (matches PatchTST's channel-independent setting for fair comparison).
+Architecture: encoder LSTM → dropout → linear projection head.
+Channel-independent (matches PatchTST setting for fair comparison).
 
 Usage (via scripts/week2_lstm.sh):
     python src/models/lstm_model.py --lookback 96 --horizon 96
@@ -26,10 +26,10 @@ from utils import compute_metrics, save_results, set_seed
 
 class LSTMForecaster(nn.Module):
     """
-    Simple encoder-only LSTM with a linear projection head.
+    Encoder-only LSTM with a linear projection head.
 
-    Input shape:  (batch, lookback, 1)   — one channel at a time
-    Output shape: (batch, horizon)
+    Input:  (B, L, 1)   — one channel at a time
+    Output: (B, T)
     """
 
     def __init__(self, input_size: int = 1, hidden_size: int = 128,
@@ -42,54 +42,55 @@ class LSTMForecaster(nn.Module):
             batch_first=True,
             dropout=dropout if num_layers > 1 else 0.0,
         )
-        self.head = nn.Linear(hidden_size, horizon)
         self.dropout = nn.Dropout(dropout)
+        self.head = nn.Linear(hidden_size, horizon)
 
     def forward(self, x):
         # x: (B, L, 1)
         out, _ = self.lstm(x)          # (B, L, hidden)
-        last = out[:, -1, :]           # (B, hidden) — take final hidden state
-        last = self.dropout(last)
+        last = self.dropout(out[:, -1, :])  # (B, hidden)
         return self.head(last)         # (B, T)
 
 
-def train_lstm(lookback: int, horizon: int, channel: int = 0,
-               hidden_size: int = 128, num_layers: int = 2,
-               epochs: int = 50, batch_size: int = 64,
-               lr: float = 1e-3, patience: int = 7,
-               device: str = "auto") -> dict:
-    """
-    Train the LSTM on one channel and return test metrics.
-
-    Args:
-        lookback:   look-back window L
-        horizon:    forecast horizon T
-        channel:    0 = cpu_util, 1 = mem_util
-        hidden_size, num_layers: LSTM hyperparameters
-        epochs, batch_size, lr: training hyperparameters
-        patience:   early-stopping patience (in epochs)
-        device:     'auto', 'cpu', or 'cuda'
-    """
+def train_lstm(
+    lookback: int,
+    horizon: int,
+    channel: int = 0,
+    hidden_size: int = 128,
+    num_layers: int = 2,
+    epochs: int = 50,
+    batch_size: int = 64,
+    lr: float = 1e-3,
+    patience: int = 7,
+    device: str = "auto",
+) -> dict:
+    """Train the LSTM on one channel and return test metrics."""
     set_seed(42)
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"  [LSTM] device={device}  L={lookback}  T={horizon}  ch={channel}")
 
-    tag = f"L{lookback}_T{horizon}"
-    processed = "data/processed"
-    train_X = torch.from_numpy(np.load(f"{processed}/train_X_{tag}.npy")[:, :, channel:channel+1])
-    train_y = torch.from_numpy(np.load(f"{processed}/train_y_{tag}.npy")[:, :, channel].squeeze(-1))
-    val_X   = torch.from_numpy(np.load(f"{processed}/val_X_{tag}.npy")[:, :, channel:channel+1])
-    val_y   = torch.from_numpy(np.load(f"{processed}/val_y_{tag}.npy")[:, :, channel].squeeze(-1))
-    test_X  = torch.from_numpy(np.load(f"{processed}/test_X_{tag}.npy")[:, :, channel:channel+1])
-    test_y  = torch.from_numpy(np.load(f"{processed}/test_y_{tag}.npy")[:, :, channel].squeeze(-1))
+    ch_name = ["cpu_util", "mem_util"][channel]
+    print(f"  [LSTM] device={device}  L={lookback}  T={horizon}  ch={ch_name}")
+
+    tag  = f"L{lookback}_T{horizon}"
+    proc = "data/processed"
+
+    train_X = torch.from_numpy(np.load(f"{proc}/train_X_{tag}.npy")[:, :, channel:channel+1])
+    train_y = torch.from_numpy(np.load(f"{proc}/train_y_{tag}.npy")[:, :, channel])
+    val_X   = torch.from_numpy(np.load(f"{proc}/val_X_{tag}.npy")[:, :, channel:channel+1])
+    val_y   = torch.from_numpy(np.load(f"{proc}/val_y_{tag}.npy")[:, :, channel])
+    test_X  = torch.from_numpy(np.load(f"{proc}/test_X_{tag}.npy")[:, :, channel:channel+1])
+    test_y  = torch.from_numpy(np.load(f"{proc}/test_y_{tag}.npy")[:, :, channel])
 
     train_dl = DataLoader(TensorDataset(train_X, train_y), batch_size=batch_size, shuffle=True)
-    val_dl   = DataLoader(TensorDataset(val_X, val_y),   batch_size=batch_size)
+    val_dl   = DataLoader(TensorDataset(val_X,   val_y),   batch_size=batch_size)
 
-    model = LSTMForecaster(hidden_size=hidden_size, num_layers=num_layers, horizon=horizon).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    model = LSTMForecaster(
+        hidden_size=hidden_size, num_layers=num_layers, horizon=horizon
+    ).to(device)
+
     criterion = nn.MSELoss()
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
 
     best_val_loss = float("inf")
     patience_counter = 0
@@ -103,8 +104,7 @@ def train_lstm(lookback: int, horizon: int, channel: int = 0,
         for xb, yb in train_dl:
             xb, yb = xb.to(device), yb.to(device)
             optimizer.zero_grad()
-            pred = model(xb)
-            loss = criterion(pred, yb)
+            loss = criterion(model(xb), yb)
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
@@ -139,6 +139,7 @@ def train_lstm(lookback: int, horizon: int, channel: int = 0,
     with torch.no_grad():
         preds = model(test_X.to(device)).cpu().numpy()
     trues = test_y.numpy()
+
     mse, mae = compute_metrics(preds, trues)
     elapsed = time.time() - t0
     print(f"    Test MSE={mse:.4f}  MAE={mae:.4f}  ({elapsed:.1f}s)")
@@ -147,28 +148,28 @@ def train_lstm(lookback: int, horizon: int, channel: int = 0,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--lookback", type=int, default=96)
-    parser.add_argument("--horizon", type=int, default=96)
-    parser.add_argument("--hidden", type=int, default=128)
-    parser.add_argument("--layers", type=int, default=2)
-    parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--lookback",   type=int,   default=96)
+    parser.add_argument("--horizon",    type=int,   default=96)
+    parser.add_argument("--hidden",     type=int,   default=128)
+    parser.add_argument("--layers",     type=int,   default=2)
+    parser.add_argument("--epochs",     type=int,   default=50)
+    parser.add_argument("--batch_size", type=int,   default=64)
     args = parser.parse_args()
 
     ch_names = ["cpu_util", "mem_util"]
-    rows = []
     for ch_idx, ch_name in enumerate(ch_names):
         print(f"\n[Week 2] LSTM  channel={ch_name}  L={args.lookback}  T={args.horizon}")
-        res = train_lstm(args.lookback, args.horizon, channel=ch_idx,
-                         hidden_size=args.hidden, num_layers=args.layers,
-                         epochs=args.epochs)
-        row = {
-            "model": "LSTM",
-            "channel": ch_name,
-            "lookback": args.lookback,
-            "horizon": args.horizon,
-            **res,
-        }
+        res = train_lstm(
+            lookback=args.lookback,
+            horizon=args.horizon,
+            channel=ch_idx,
+            hidden_size=args.hidden,
+            num_layers=args.layers,
+            epochs=args.epochs,
+            batch_size=args.batch_size,
+        )
+        row = {"model": "LSTM", "channel": ch_name,
+               "lookback": args.lookback, "horizon": args.horizon, **res}
         save_results(row, "results/logs/lstm.csv")
-        rows.append(row)
 
     print("\n[done] Results appended to results/logs/lstm.csv")
